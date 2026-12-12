@@ -29,13 +29,48 @@ fi
 
 toolkit=4
 terminal_package=vte4
+restore_date=no
 case "${1:-}" in
     --gtk3) toolkit=3; terminal_package=vte3; shift ;;
-    --help|-h) echo "Usage: ./gentoo-install [--gtk3]"; exit 0 ;;
+    --restore-date) restore_date=yes; shift ;;
+    --help|-h) echo "Usage: ./gentoo-install [--gtk3 | --restore-date]"; exit 0 ;;
 esac
 if (( $# || EUID != 0 )); then
-    echo "Run as root: ./gentoo-install [--gtk3]" >&2
+    echo "Run as root: ./gentoo-install [--gtk3 | --restore-date]" >&2
     exit 1
+fi
+
+if [[ $restore_date == yes ]]; then
+    if ! command -v pacman >/dev/null || ! grep -qx 'ID=arch' /etc/os-release ||
+        ! mountpoint -q /run/archiso/cowspace; then
+        echo "--restore-date must run in an Archiso live session." >&2
+        exit 1
+    fi
+
+    iso_version=
+    if [[ -r /version ]]; then
+        iso_version=$(cat /version)
+    fi
+    if [[ -z $iso_version ]]; then
+        iso_version=$(sed -n 's/^IMAGE_VERSION=//p' /etc/os-release)
+        iso_version=${iso_version#\"}
+        iso_version=${iso_version%\"}
+    fi
+    if [[ ! $iso_version =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
+        echo "Could not read the Arch ISO date from /version or /etc/os-release." >&2
+        exit 1
+    fi
+
+    mirrorlist=/etc/pacman.d/mirrorlist
+    backup="$mirrorlist.live-backup"
+    if [[ ! -e $backup ]]; then
+        cp -- "$mirrorlist" "$backup"
+    fi
+    printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' \
+        "${iso_version//.//}" > "$mirrorlist"
+    pacman -Syy
+    echo "Pacman is using the $iso_version archive snapshot. Previous mirror list: $backup"
+    exit 0
 fi
 
 if command -v pacman >/dev/null && grep -qx 'ID=arch' /etc/os-release; then
