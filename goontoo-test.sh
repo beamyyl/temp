@@ -17,6 +17,16 @@ cat > "$bundle_dir/gentoo-install" <<'YAGIS_LAUNCHER'
 set -e
 
 directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# startx splits client arguments. Use this executable as its client and
+# pass the session settings through the environment.
+if [[ ${YAGIS_X_SESSION:-} == 1 ]]; then
+    openbox >>"$YAGIS_X_LOG" 2>&1 &
+    status=0
+    GDK_BACKEND=x11 python3 "$directory/installer-ui.py" "$YAGIS_X_TOOLKIT" >>"$YAGIS_X_LOG" 2>&1 || status=$?
+    printf '\nYAGIS exit status: %s\n' "$status" >>"$YAGIS_X_LOG"
+    exit "$status"
+fi
+
 toolkit=4
 terminal_package=vte4
 case "${1:-}" in
@@ -30,7 +40,7 @@ fi
 
 if command -v pacman >/dev/null && grep -qx 'ID=arch' /etc/os-release; then
     pacman -Sy xorg --needed --noconfirm
-    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit links noto-fonts
+    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit noto-fonts
 fi
 
 if ! command -v python3 >/dev/null; then
@@ -46,14 +56,14 @@ if ! command -v startx >/dev/null || ! command -v openbox >/dev/null; then
     exit 1
 fi
 # Keep GTK startup errors visible after startx switches back to the original VT.
-startup_log=$(mktemp)
-startx /bin/bash -c '
-    openbox &
-    GDK_BACKEND=x11 python3 "$1" "$2" >"$3" 2>&1
-    printf "\nYAGIS exit status: %s\n" "$?" >>"$3"
-' yagis "$directory/installer-ui.py" "$toolkit" || true
+startup_log=$(mktemp /tmp/yagis-x.XXXXXXXX)
+echo "Starting the installer on X11. Session log: $startup_log"
+if ! YAGIS_X_SESSION=1 YAGIS_X_TOOLKIT="$toolkit" YAGIS_X_LOG="$startup_log" \
+    startx "$directory/gentoo-install"; then
+    echo "The X session failed. See $startup_log for details." >&2
+fi
 if ! grep -Fxq 'YAGIS exit status: 0' "$startup_log"; then
-    echo "The graphical installer failed to start or exited unexpectedly. GTK log: $startup_log" >&2
+    echo "The graphical installer failed to launch or exited unexpectedly. Log: $startup_log" >&2
     cat "$startup_log" >&2
     exit 1
 fi
