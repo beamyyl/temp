@@ -86,7 +86,7 @@ if command -v pacman >/dev/null && grep -qx 'ID=arch' /etc/os-release; then
         fi
     fi
     pacman -Sy xorg --needed --noconfirm
-    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit links noto-fonts
+    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit openbox links noto-fonts
 fi
 
 if ! command -v python3 >/dev/null; then
@@ -798,7 +798,12 @@ class Installer:
         artwork = GdkPixbuf.Pixbuf.new_from_file_at_scale(
             str(DIRECTORY / "gentoo-signet.svg"), 88, 88, True
         )
-        logo = Gtk.Image.new_from_pixbuf(artwork)
+        if GTK4:
+            logo = Gtk.Image.new_from_paintable(Gdk.Texture.new_for_pixbuf(artwork))
+            logo.set_pixel_size(88)
+            logo.set_halign(Gtk.Align.CENTER)
+        else:
+            logo = Gtk.Image.new_from_pixbuf(artwork)
         logo.set_tooltip_text("Gentoo Linux · gentoo.org")
         add(sidebar, logo)
         add(sidebar, label("YAGIS", "brand"))
