@@ -830,6 +830,7 @@ class Installer:
         if not GTK4:
             self.window.show_all()
         self.update_options()
+        self.update_make_conf()
         self.window.present()
 
     def build_setup(self):
@@ -874,7 +875,7 @@ class Installer:
         self.binary.connect("toggled", self.update_options)
 
         identity = self.card(body, "System identity")
-        self.hostname = Gtk.Entry(placeholder_text="gentoo-desktop")
+        self.hostname = Gtk.Entry(text="gentoo")
         self.locale = Gtk.Entry(placeholder_text="en_US.UTF-8")
         self.row(identity, "Hostname", self.hostname)
         self.row(identity, "Locale", self.locale)
@@ -894,17 +895,22 @@ class Installer:
         self.pages.add_named(body, "advanced")
         add(body, label("Timezone & Portage", "title"))
         zone = self.card(body, "Timezone")
-        self.timezone = Gtk.Entry(placeholder_text="Europe/Bucharest")
+        self.timezone = Gtk.Entry(text="Europe/Amsterdam")
         self.row(zone, "Timezone", self.timezone)
-        add(zone, label("Enter an IANA timezone such as Europe/Bucharest or Etc/UTC. Leave blank to use the Stage 3 default."))
+        add(zone, label("Enter an IANA timezone such as Europe/Amsterdam or Etc/UTC. Leave blank to use the Stage 3 default."))
 
-        portage = self.card(body, "Additional make.conf lines", expand=True)
-        add(portage, label("These lines will be appended to /etc/portage/make.conf before the chroot install."))
+        portage = self.card(body, "Portage")
+        self.add_make_conf = Gtk.CheckButton(label="Append custom make.conf lines")
+        add(portage, self.add_make_conf)
+        self.make_conf_options = column(8)
+        add(portage, self.make_conf_options)
+        add(self.make_conf_options, label("These lines will be appended to /etc/portage/make.conf before the chroot install."))
+        self.add_make_conf.connect("toggled", self.update_make_conf)
         self.make_conf = Gtk.TextView(monospace=True)
         editor = Gtk.ScrolledWindow()
         editor.set_min_content_height(120)
         set_child(editor, self.make_conf)
-        add(portage, editor, True)
+        add(self.make_conf_options, editor, True)
 
         self.advanced_error = label("", "error")
         add(body, self.advanced_error)
@@ -999,16 +1005,21 @@ class Installer:
         self.stage.set_text("Timezone & Portage")
         self.pages.set_visible_child_name("advanced")
 
+    def update_make_conf(self, *_):
+        self.make_conf_options.set_visible(self.add_make_conf.get_active())
+
     def extra_settings(self):
         timezone = self.timezone.get_text().strip()
         if timezone:
             parts = timezone.split("/")
             if any(not re.fullmatch(r"[a-zA-Z0-9_+-]+", part) for part in parts):
-                raise ValueError("Enter a timezone such as Europe/Bucharest or Etc/UTC.")
+                raise ValueError("Enter a timezone such as Europe/Amsterdam or Etc/UTC.")
             if not (Path("/usr/share/zoneinfo") / timezone).is_file():
                 raise ValueError("Timezone was not found on the live system.")
-        buffer = self.make_conf.get_buffer()
-        lines = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        lines = ""
+        if self.add_make_conf.get_active():
+            buffer = self.make_conf.get_buffer()
+            lines = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         if len(lines.encode()) > 32768:
             raise ValueError("Keep the extra make.conf lines under 32 KiB.")
         return [f"YAGIS_TIMEZONE={timezone}", f"YAGIS_MAKE_CONF_APPEND={lines}"]
