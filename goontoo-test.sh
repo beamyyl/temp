@@ -351,6 +351,23 @@ EOF
     fi
 fi
 
+# Optional settings passed by the graphical installer.
+if [ -n "${YAGIS_TIMEZONE:-}" ]; then
+    [[ "$YAGIS_TIMEZONE" =~ ^[a-zA-Z0-9_+-]+(/[a-zA-Z0-9_+-]+)*$ ]] ||
+        die "Invalid timezone: $YAGIS_TIMEZONE"
+    [ -f "/mnt/gentoo/usr/share/zoneinfo/$YAGIS_TIMEZONE" ] ||
+        die "Timezone missing from Stage 3: $YAGIS_TIMEZONE"
+    ln -sfn "../usr/share/zoneinfo/$YAGIS_TIMEZONE" /mnt/gentoo/etc/localtime
+    printf '%s\n' "$YAGIS_TIMEZONE" > /mnt/gentoo/etc/timezone
+    info "Timezone set to $YAGIS_TIMEZONE."
+fi
+
+if [ -n "${YAGIS_MAKE_CONF_APPEND:-}" ]; then
+    echo >> "$MAKE_CONF"
+    printf '%s\n' "$YAGIS_MAKE_CONF_APPEND" >> "$MAKE_CONF"
+    info "Additional make.conf lines appended."
+fi
+
 cat > /mnt/gentoo/etc/portage/package.use/installkernel <<'EOF'
 sys-kernel/installkernel grub dracut
 EOF
@@ -753,6 +770,8 @@ class Installer:
         self.pages = Gtk.Stack()
         add(self.shell, self.pages, True)
         self.build_setup()
+        self.build_advanced()
+        self.build_partition()
         self.build_console()
         theme.set_active(True)
 
@@ -780,6 +799,9 @@ class Installer:
         add(mounts, label("Root  /mnt/gentoo     ·     UEFI  /mnt/gentoo/efi"))
         self.ready = Gtk.CheckButton(label="My target partitions are mounted")
         add(mounts, self.ready)
+        partition = Gtk.Button(label="Open partitioning terminal")
+        partition.connect("clicked", self.open_partition)
+        add(mounts, partition)
         self.boot = choice("UEFI", "BIOS")
         self.row(mounts, "Boot mode", self.boot)
         self.disk = Gtk.Entry(placeholder_text="/dev/sda")
@@ -809,11 +831,136 @@ class Installer:
         add(body, label("The next screen opens Links for the Stage 3 download and handles passwords and optional user creation."))
         self.error = label("", "error")
         add(body, self.error)
-        install = Gtk.Button(label="Continue to Stage 3")
+        install = Gtk.Button(label="Continue")
         style(install, "primary")
         install.set_halign(Gtk.Align.END)
-        install.connect("clicked", self.start)
+        install.connect("clicked", self.review_setup)
         add(body, install)
+
+    def build_advanced(self):
+        body = column(14)
+        style(body, "content")
+        self.pages.add_named(body, "advanced")
+        add(body, label("Timezone & Portage", "title"))
+        zone = self.card(body, "Timezone")
+        self.timezone = Gtk.Entry(placeholder_text="Europe/Bucharest")
+        self.row(zone, "Timezone", self.timezone)
+        add(zone, label("Enter an IANA timezone such as Europe/Bucharest or Etc/UTC. Leave blank to use the Stage 3 default."))
+
+        portage = self.card(body, "Additional make.conf lines", expand=True)
+        add(portage, label("These lines will be appended to /etc/portage/make.conf before the chroot install."))
+        self.make_conf = Gtk.TextView(monospace=True)
+        editor = Gtk.ScrolledWindow()
+        editor.set_min_content_height(120)
+        set_child(editor, self.make_conf)
+        add(portage, editor, True)
+
+        self.advanced_error = label("", "error")
+        add(body, self.advanced_error)
+        actions = Gtk.Box(spacing=10)
+        back = Gtk.Button(label="Back")
+        back.connect("clicked", lambda *_: self.show_setup())
+        add(actions, back)
+        install = Gtk.Button(label="Continue to Stage 3")
+        style(install, "primary")
+        install.connect("clicked", self.start)
+        add(actions, install)
+        add(body, actions)
+
+    def build_partition(self):
+        body = column(12)
+        style(body, "content")
+        self.pages.add_named(body, "partition")
+        heading = Gtk.Box(spacing=12)
+        add(heading, label("Partition & mount", "title"), True)
+        back = Gtk.Button(label="Back to setup")
+        back.connect("clicked", lambda *_: self.show_setup())
+        add(heading, back)
+        add(body, heading)
+
+        panels = Gtk.Box(spacing=14)
+        add(body, panels, True)
+        self.partition_terminal = Vte.Terminal()
+        self.partition_terminal.set_scrollback_lines(2000)
+        self.partition_terminal.connect("child-exited", self.partition_exited)
+        scroll = Gtk.ScrolledWindow()
+        set_child(scroll, self.partition_terminal)
+        add(panels, scroll, True)
+
+        guide_scroll = Gtk.ScrolledWindow()
+        guide_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        guide_scroll.set_size_request(280, -1)
+        guide = column(12)
+        style(guide, "card")
+        set_child(guide_scroll, guide)
+        add(panels, guide_scroll)
+        for text, css in (
+            ("Prepare the target disk", "section"),
+            ("1. Run lsblk -f to identify the target disk. Partitioning and formatting can erase data.", None),
+            ("2. Open the whole target disk with cfdisk /dev/sdX. Replace the example device names with your own.", None),
+            ("UEFI on GPT", "section"),
+            ("Create an EFI System Partition and a Linux root partition. Format a new EFI partition as FAT32 and the root partition with your chosen filesystem.", None),
+            ("Example mounts:\nmount /dev/sda2 /mnt/gentoo --mkdir\nmount /dev/sda1 /mnt/gentoo/efi --mkdir", None),
+            ("BIOS", "section"),
+            ("On GPT, reserve a 1 MiB BIOS boot partition and leave it unformatted and unmounted. Format your Linux root partition, then mount it.", None),
+            ("Example mount:\nmount /dev/sda1 /mnt/gentoo --mkdir", None),
+            ("3. Check findmnt -R /mnt/gentoo, then return to setup and confirm the mounts.", None),
+        ):
+            add(guide, label(text, css))
+        self.partition_running = False
+        self.partition_status = label("")
+        add(body, self.partition_status)
+
+    def show_setup(self):
+        self.stage.set_text("Configure installation")
+        self.pages.set_visible_child_name("setup")
+
+    def open_partition(self, *_):
+        self.stage.set_text("Partition & mount")
+        self.pages.set_visible_child_name("partition")
+        self.partition_terminal.grab_focus()
+        if self.partition_running:
+            return
+        self.partition_running = True
+        self.partition_status.set_text("Root shell on the live system")
+        self.partition_terminal.spawn_async(
+            Vte.PtyFlags.DEFAULT, "/", ["/bin/bash", "--noprofile", "--norc", "-i"],
+            None, GLib.SpawnFlags.DEFAULT, None, None, -1, None,
+            self.partition_spawned, None,
+        )
+
+    def partition_spawned(self, terminal, pid, error, _):
+        if error:
+            self.partition_running = False
+            self.partition_status.set_text(f"Could not open the terminal: {error.message}")
+
+    def partition_exited(self, *_):
+        self.partition_running = False
+        self.partition_status.set_text("Shell closed. Return to setup to continue.")
+
+    def review_setup(self, *_):
+        try:
+            self.answers()
+        except ValueError as error:
+            self.error.set_text(str(error))
+            return
+        self.error.set_text("")
+        self.stage.set_text("Timezone & Portage")
+        self.pages.set_visible_child_name("advanced")
+
+    def extra_settings(self):
+        timezone = self.timezone.get_text().strip()
+        if timezone:
+            parts = timezone.split("/")
+            if any(not re.fullmatch(r"[a-zA-Z0-9_+-]+", part) for part in parts):
+                raise ValueError("Enter a timezone such as Europe/Bucharest or Etc/UTC.")
+            if not (Path("/usr/share/zoneinfo") / timezone).is_file():
+                raise ValueError("Timezone was not found on the live system.")
+        buffer = self.make_conf.get_buffer()
+        lines = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        if len(lines.encode()) > 32768:
+            raise ValueError("Keep the extra make.conf lines under 32 KiB.")
+        return [f"YAGIS_TIMEZONE={timezone}", f"YAGIS_MAKE_CONF_APPEND={lines}"]
 
     def build_console(self):
         body = column(12)
@@ -830,10 +977,10 @@ class Installer:
         set_child(scroll, self.terminal)
         add(body, scroll, True)
 
-    def card(self, body, title):
+    def card(self, body, title, expand=False):
         card = column(8)
         style(card, "card")
-        add(body, card)
+        add(body, card, expand)
         add(card, label(title, "section"))
         return card
 
@@ -859,6 +1006,7 @@ class Installer:
         foreground.parse("#f4edff" if dark else "#20172d")
         background.parse("#100d17" if dark else "#fffbff")
         self.terminal.set_colors(foreground, background, [])
+        self.partition_terminal.set_colors(foreground, background, [])
 
     def update_options(self, *_):
         bios = self.boot.get_active() == 1
@@ -905,8 +1053,9 @@ class Installer:
     def start(self, *_):
         try:
             answers = self.answers()
+            settings = self.extra_settings()
         except ValueError as error:
-            self.error.set_text(str(error))
+            self.advanced_error.set_text(str(error))
             return
         self.running = True
         self.close.set_sensitive(False)
@@ -915,7 +1064,7 @@ class Installer:
         self.terminal.grab_focus()
         self.terminal.spawn_async(
             Vte.PtyFlags.DEFAULT, str(DIRECTORY), [str(DIRECTORY / "gentoo-install.sh")],
-            None, GLib.SpawnFlags.DEFAULT, None, None, -1, None,
+            settings, GLib.SpawnFlags.DEFAULT, None, None, -1, None,
             self.spawned, answers,
         )
 
