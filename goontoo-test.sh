@@ -29,8 +29,8 @@ if (( $# || EUID != 0 )); then
 fi
 
 if command -v pacman >/dev/null && grep -qx 'ID=arch' /etc/os-release; then
-    pacman -Sy xorg --noconfirm
-    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit openbox links noto-fonts
+    pacman -Sy xorg --needed --noconfirm
+    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit links noto-fonts
 fi
 
 if ! command -v python3 >/dev/null; then
@@ -45,7 +45,19 @@ if ! command -v startx >/dev/null || ! command -v openbox >/dev/null; then
     echo "Start a graphical session or install Xorg, xinit and Openbox on the live system." >&2
     exit 1
 fi
-exec startx /bin/bash -c 'openbox & exec python3 "$1" "$2"' yagis "$directory/installer-ui.py" "$toolkit"
+# Keep GTK startup errors visible after startx switches back to the original VT.
+startup_log=$(mktemp)
+startx /bin/bash -c '
+    openbox &
+    GDK_BACKEND=x11 python3 "$1" "$2" >"$3" 2>&1
+    printf "\nYAGIS exit status: %s\n" "$?" >>"$3"
+' yagis "$directory/installer-ui.py" "$toolkit" || true
+if ! grep -Fxq 'YAGIS exit status: 0' "$startup_log"; then
+    echo "The graphical installer failed to start or exited unexpectedly. GTK log: $startup_log" >&2
+    cat "$startup_log" >&2
+    exit 1
+fi
+unlink "$startup_log"
 YAGIS_LAUNCHER
 
 cat > "$bundle_dir/gentoo-install.sh" <<'YAGIS_BACKEND'
@@ -603,6 +615,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import traceback
 
 GTK4 = sys.argv[1] == "4"
 DIRECTORY = Path(__file__).resolve().parent
@@ -902,8 +915,20 @@ def activate(app):
 
 if __name__ == "__main__":
     app = Gtk.Application(application_id="org.yagis.Installer", flags=Gio.ApplicationFlags.NON_UNIQUE)
-    app.connect("activate", activate)
-    sys.exit(app.run([sys.argv[0]]))
+    startup_failed = False
+
+    def start_window(app):
+        global startup_failed
+        try:
+            activate(app)
+        except Exception:
+            startup_failed = True
+            traceback.print_exc()
+            app.quit()
+
+    app.connect("activate", start_window)
+    status = app.run([sys.argv[0]])
+    sys.exit(1 if startup_failed else status)
 YAGIS_GUI
 
 cat > "$bundle_dir/gentoo-signet.svg" <<'YAGIS_LOGO'
