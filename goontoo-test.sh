@@ -39,6 +39,17 @@ if (( $# || EUID != 0 )); then
 fi
 
 if command -v pacman >/dev/null && grep -qx 'ID=arch' /etc/os-release; then
+    cowspace=/run/archiso/cowspace
+    if [[ $(findmnt -rn -o FSTYPE --mountpoint "$cowspace") == tmpfs ]]; then
+        read -r blocks block_size < <(stat -f -c '%b %S' -- "$cowspace")
+        if (( blocks * block_size < 2 * 1024 * 1024 * 1024 )); then
+            echo "Growing the Archiso live overlay to 2 GiB."
+            if ! mount -o remount,size=2G "$cowspace"; then
+                echo "Could not grow the Archiso live overlay. Check the mount and retry." >&2
+                exit 1
+            fi
+        fi
+    fi
     pacman -Sy xorg --needed --noconfirm
     pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit noto-fonts
 fi
