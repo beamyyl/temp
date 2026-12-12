@@ -352,17 +352,6 @@ GRUB_PLATFORMS="pc"
 EOF
 fi
 
-if [ "$USE_BINPKG" = "yes" ]; then
-    cat >> "$MAKE_CONF" <<'EOF'
-#MAKEOPTS="-j14 -l14"
-#USE="X wayland pipewire sound-server pulseaudio networkmanager"
-
-FEATURES="${FEATURES} getbinpkg binpkg-request-signature parallel-install parallel-fetch -merge-wait"
-EMERGE_DEFAULT_OPTS="--keep-going"
-#EMERGE_DEFAULT_OPTS="--jobs=14 --load-average=14 --keep-going"
-EOF
-fi
-
 if [ "$LIBC" = "musl" ]; then
     cat >> "$MAKE_CONF" <<'EOF'
 USE="X wayland pipewire sound-server pulseaudio networkmanager seatd -elogind"
@@ -907,6 +896,12 @@ class Installer:
         add(self.make_conf_options, label("These lines will be appended to /etc/portage/make.conf before the chroot install."))
         self.add_make_conf.connect("toggled", self.update_make_conf)
         self.make_conf = Gtk.TextView(monospace=True)
+        self.make_conf.get_buffer().set_text('''#MAKEOPTS="-j14 -l14"
+#USE="X wayland pipewire sound-server pulseaudio networkmanager"
+
+FEATURES="${FEATURES} getbinpkg binpkg-request-signature parallel-install parallel-fetch -merge-wait"
+EMERGE_DEFAULT_OPTS="--keep-going"
+#EMERGE_DEFAULT_OPTS="--jobs=14 --load-average=14 --keep-going"''')
         editor = Gtk.ScrolledWindow()
         editor.set_min_content_height(120)
         set_child(editor, self.make_conf)
