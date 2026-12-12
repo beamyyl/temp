@@ -51,7 +51,7 @@ if command -v pacman >/dev/null && grep -qx 'ID=arch' /etc/os-release; then
         fi
     fi
     pacman -Sy xorg --needed --noconfirm
-    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit noto-fonts
+    pacman -S --needed --noconfirm python-gobject "$terminal_package" xorg-xinit links noto-fonts
 fi
 
 if ! command -v python3 >/dev/null; then
